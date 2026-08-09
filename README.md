@@ -196,6 +196,14 @@ transfer completion, and the reference counting that decides when a
 device object may be freed. Without it the client registers and then
 sits there forever, which looks like the VBUS bug but isn't.
 
+## ESP-IDF v5 / v6 compatibility
+
+`SD_OCR_SDHC_CAP` lives in `sd_protocol_defs.h`, which `sdmmc_cmd.h` no
+longer pulls in transitively on v6. Rather than include a semi-private
+header that has already moved once, `sdcard_example.c` names OCR bit 30
+(Card Capacity Status) itself. That bit is fixed by the SD physical
+layer spec.
+
 ## Notes on the checked-in config
 
 `partitions.csv` matches the Arduino core's `app3M_fat9M_16MB` scheme so

@@ -55,6 +55,15 @@ static const char *TAG = "tab5_sd";
 /* SDMMC IO power: on-chip LDO channel 4. */
 #define SD_LDO_CHANNEL              (4)
 
+/*
+ * OCR bit 30, Card Capacity Status: set for SDHC/SDXC, clear for SDSC.
+ * IDF spells this SD_OCR_SDHC_CAP in sd_protocol_defs.h, but that
+ * header is not pulled in by sdmmc_cmd.h on v6 and has moved once
+ * already. The bit itself is fixed by the SD physical layer spec, so
+ * name it here and stop depending on where IDF keeps it.
+ */
+#define SD_OCR_CCS_BIT              (1UL << 30)
+
 #define SD_MOUNT_POINT              "/sd"
 #define SD_POLL_INTERVAL_MS         (1000)
 
@@ -69,8 +78,9 @@ static void card_report(const sdmmc_card_t *card)
 
     ESP_LOGI(TAG, "card inserted");
     ESP_LOGI(TAG, "  %-12s %s", "name", card->cid.name);
-    ESP_LOGI(TAG, "  %-12s %s", "type",
-             (card->ocr & SD_OCR_SDHC_CAP) ? "SDHC/SDXC" : "SDSC");
+    const char *type = card->is_mmc ? "MMC/eMMC"
+                     : (card->ocr & SD_OCR_CCS_BIT) ? "SDHC/SDXC" : "SDSC";
+    ESP_LOGI(TAG, "  %-12s %s", "type", type);
     ESP_LOGI(TAG, "  %-12s %llu MB", "capacity", bytes / (1024 * 1024));
     ESP_LOGI(TAG, "  %-12s %d kHz", "speed", card->max_freq_khz);
     ESP_LOGI(TAG, "  %-12s %d-bit", "bus width", card->log_bus_width ? 4 : 1);
