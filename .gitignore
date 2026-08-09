@@ -10,3 +10,6 @@ dependencies.lock
 .idea/
 *.swp
 .DS_Store
+
+# Vendored, patched copy of IDF fatfs, created by tools/enable_exfat.sh
+components/fatfs/

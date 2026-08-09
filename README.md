@@ -165,21 +165,61 @@ tab5_sd: 2 entries
 tab5_sd: card removed
 ```
 
-## exFAT is not supported
+## exFAT
 
-Neither path can list an exFAT or NTFS volume. IDF builds FatFs with
-exFAT compiled out, so a stick or card larger than 32 GB — which ships
-exFAT from the factory — mounts as nothing and gets reported as such:
+Out of the box, neither path can list an exFAT volume. IDF builds FatFs
+with exFAT compiled out, so a stick or card larger than 32 GB — which
+ships exFAT from the factory — mounts as nothing:
 
 ```
 W tab5_usb: not mountable as FAT (ERROR)
 W tab5_usb: exFAT and NTFS are not supported; reformat as FAT32 to list files
 ```
 
-The device details above that line are still correct; only the file
-listing is missing. Reformat as FAT32 if you want the listing. Neither
-path will reformat anything for you — `format_if_mount_failed` is
-`false` on both.
+The device details above that line are still correct; only the listing
+is missing. Neither path will reformat anything for you —
+`format_if_mount_failed` is `false` on both. NTFS is not supported at
+all, by any of this.
+
+### Turning exFAT on
+
+The upstream FatFs library does support exFAT; Espressif ships it
+disabled and provides no menuconfig option, so the only way in is a
+local copy of the `fatfs` component with `ffconf.h` edited. A component
+in `components/` shadows the IDF one, so nothing in the IDF tree is
+modified:
+
+```
+./tools/enable_exfat.sh
+rm -rf build sdkconfig
+idf.py build flash monitor
+```
+
+`./tools/enable_exfat.sh --revert` deletes the vendored copy. The
+directory is gitignored, so it stays out of commits either way.
+
+Three settings change, and all three matter:
+
+| | |
+| --- | --- |
+| `FF_FS_EXFAT 1` | exFAT itself |
+| `FF_LBA64 1` | exFAT volumes routinely exceed 32-bit sector addressing |
+| `FF_USE_TRIM 0` | neither disk IO layer implements TRIM; left on, exFAT operations fail with `ESP_ERR_INVALID_RESPONSE` |
+
+Long file names must also be on, which `sdkconfig.defaults` already
+does.
+
+Two things to weigh before you rely on it. Espressif's stated reason
+for keeping exFAT off is intellectual property, not technical: their
+docs ask you to review licensing for your product and target markets
+first. Microsoft published the exFAT specification and added it to the
+Open Invention Network Linux System Definition in 2019, which is why
+this is a defensible thing to switch on at all, but that is a licensing
+question rather than a build-system one and the answer depends on what
+you are shipping. Second, the vendored copy pins that component at
+whatever IDF version you ran the script under, so it will not follow
+IDF upgrades and will drift silently. Re-run the script after switching
+IDF versions.
 
 ## Full-Speed devices need IDF ≥ 5.4.2
 
