@@ -195,8 +195,14 @@ rm -rf build sdkconfig
 idf.py build flash monitor
 ```
 
-`./tools/enable_exfat.sh --revert` deletes the vendored copy. The
-directory is gitignored, so it stays out of commits either way.
+`./tools/enable_exfat.sh --revert` deletes the vendored copy.
+
+`components/fatfs/` is **not** gitignored. Commit it. It is a build
+input, not build output: without it in the tree, a fresh clone silently
+builds FAT-only and the exFAT volume that worked on your bench stops
+mounting on someone else's, with no error that points at the cause.
+Committing it also makes the patch reviewable in `git diff` rather than
+living only in a shell script somebody may not have run.
 
 Three settings change, and all three matter:
 
