@@ -51,8 +51,13 @@ event. One second between polls.
 
 The driver logs a mount failure loudly, and an empty slot fails once per
 second forever, so `sdcard_example.c` silences `sdmmc_common`,
-`sdmmc_init`, `vfs_fat_sdmmc` and `SD_HOST`, and decides for itself what
-is worth printing.
+`sdmmc_init`, `vfs_fat_sdmmc`, `SD_HOST` and `sdmmc_periph`, and decides
+for itself what is worth printing.
+
+That silencing needs `CONFIG_LOG_DYNAMIC_LEVEL_CONTROL=y`, which
+`sdkconfig.defaults` sets. On IDF v6 it is off by default and
+`esp_log_level_set()` compiles to nothing — the calls are there, they
+just do not do anything, and the console fills up anyway.
 
 A failed mount also leaves the SDMMC host initialised with its slot
 GPIOs still checked out, so the next probe re-registers them and the

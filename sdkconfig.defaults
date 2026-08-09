@@ -29,4 +29,10 @@ CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
 CONFIG_FATFS_CODEPAGE_437=y
 
+# esp_log_level_set() is a no-op without this in IDF v6. The SD probe
+# runs once a second against an empty slot, and several drivers narrate
+# every attempt, so sdcard_example.c silences them by tag -- which only
+# works if runtime level control is compiled in.
+CONFIG_LOG_DYNAMIC_LEVEL_CONTROL=y
+
 CONFIG_FREERTOS_HZ=1000

@@ -121,11 +121,12 @@ static esp_err_t sd_try_mount(void)
          * ("conflict found for GPIO[42]") once per poll, forever.
          *
          * Tearing the host down after every failure keeps the slot
-         * clean for the next probe. Already-deinitialised is fine and
-         * returns ESP_ERR_INVALID_STATE, which is why this is not
-         * checked.
+         * clean for the next probe. The return value is deliberately
+         * ignored: when the mount helper already cleaned up, this is a
+         * no-op that fails, and sdmmc_periph logs its own error about
+         * it. That tag is silenced in sdcard_example_start().
          */
-        sdmmc_host_deinit();
+        (void)sdmmc_host_deinit();
         s_card = NULL;
     }
     return ret;
@@ -193,9 +194,18 @@ esp_err_t sdcard_example_start(void)
     esp_log_level_set("sdmmc_init", ESP_LOG_NONE);
     esp_log_level_set("vfs_fat_sdmmc", ESP_LOG_NONE);
 
-    /* These two announce themselves on every probe of an empty slot,
-     * which at one poll per second is most of the console. */
+    /* These announce themselves on every probe of an empty slot, which
+     * at one poll per second is most of the console.
+     *
+     * sdmmc_periph is here because sdmmc_host_deinit() below logs its
+     * own error when the host is already torn down, and there is no
+     * way to ask it not to.
+     *
+     * All of this needs CONFIG_LOG_DYNAMIC_LEVEL_CONTROL, which
+     * sdkconfig.defaults sets. Without it esp_log_level_set() compiles
+     * to nothing and the console fills up regardless. */
     esp_log_level_set("SD_HOST", ESP_LOG_NONE);
+    esp_log_level_set("sdmmc_periph", ESP_LOG_NONE);
     esp_log_level_set("gpio", ESP_LOG_ERROR);
 
     ESP_LOGI(TAG, "watching microSD slot (polled; no card-detect line on this board)");
