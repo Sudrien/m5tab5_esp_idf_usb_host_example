@@ -220,6 +220,21 @@ mounting on someone else's, with no error that points at the cause.
 Committing it also makes the patch reviewable in `git diff` rather than
 living only in a shell script somebody may not have run.
 
+The script also rewrites every `FF_*` option that `ffconf.h` defines
+directly as a Kconfig symbol, e.g.
+
+```c
+#define FF_USE_LABEL    CONFIG_FATFS_USE_LABEL
+```
+
+into an `#ifdef` that falls back to `0`. Kconfig emits *nothing* for a
+bool that is off — not `0`, nothing — so those expand to bare undeclared
+identifiers. Stock IDF never trips over it because the only uses sit in
+code that compiles solely when exFAT is on. Enabling exFAT is precisely
+what exposes them, as `ff.c: 'CONFIG_FATFS_USE_LABEL' undeclared`.
+Behaviour is unchanged: set stays set, unset becomes the `0` it always
+meant.
+
 Three settings change, and all three matter:
 
 | | |
@@ -235,7 +250,7 @@ To confirm it actually took, check the vendored header rather than
 trusting the script's output:
 
 ```
-grep -E '^#define[ \t]+(FF_FS_EXFAT|FF_LBA64|FF_USE_TRIM)[ \t]' \
+grep -E '^#define[[:space:]]+(FF_FS_EXFAT|FF_LBA64|FF_USE_TRIM)[[:space:]]' \
     components/fatfs/src/ffconf.h
 ```
 

@@ -60,13 +60,13 @@ fi
 # to mount at runtime.
 set_ff() {
     local name="$1" want="$2"
-    if ! grep -qE "^#define[ \t]+${name}[ \t]" "$CONF"; then
+    if ! grep -qE "^#define[[:space:]]+${name}[[:space:]]" "$CONF"; then
         echo "error: no ${name} line in $CONF; IDF layout may have changed" >&2
         exit 1
     fi
-    sed -i -E "s|^#define[ \t]+${name}[ \t].*|#define ${name}\t${want}|" "$CONF"
+    sed -i -E "s|^#define[[:space:]]+${name}[[:space:]].*|#define ${name}\t${want}|" "$CONF"
     local got
-    got=$(grep -E "^#define[ \t]+${name}[ \t]" "$CONF" | awk '{print $3}')
+    got=$(grep -E "^#define[[:space:]]+${name}[[:space:]]" "$CONF" | awk '{print $3}')
     if [ "$got" != "$want" ]; then
         echo "error: ${name} is '${got}', expected '${want}'" >&2
         exit 1
@@ -83,6 +83,49 @@ set_ff FF_LBA64 1
 # it during exFAT operations. Left on, it surfaces as
 # ESP_ERR_INVALID_RESPONSE from the trim path.
 set_ff FF_USE_TRIM 0
+
+# ffconf.h maps most FF_* options straight onto Kconfig symbols, e.g.
+#
+#     #define FF_USE_LABEL    CONFIG_FATFS_USE_LABEL
+#
+# Kconfig emits nothing at all for a bool that is off -- not 0, nothing
+# -- so FF_USE_LABEL expands to a bare undeclared identifier. Stock IDF
+# never notices, because the only use of it in ff.c sits in code that
+# compiles only when exFAT is enabled. Turning exFAT on is exactly what
+# exposes it:
+#
+#     ff.c: In function 'dir_read':
+#     ffconf.h:55: error: 'CONFIG_FATFS_USE_LABEL' undeclared
+#
+# Rewrite those lines so an unset symbol means 0 instead of a syntax
+# error. Behaviour is unchanged: set stays set, unset becomes the 0 it
+# was always meant to be. Every FF_* option defined directly as a
+# CONFIG_* symbol has the same hazard, so fix them all rather than
+# playing whack-a-mole as each new exFAT code path lights one up.
+python3 - "$CONF" <<'PYEOF'
+import re, sys
+
+path = sys.argv[1]
+text = open(path).read()
+
+pattern = re.compile(
+    r'^#define[ \t]+(FF_[A-Z0-9_]+)[ \t]+(CONFIG_[A-Z0-9_]+)[ \t]*$',
+    re.MULTILINE)
+
+fixed = []
+
+def guard(m):
+    ff, cfg = m.group(1), m.group(2)
+    fixed.append(ff)
+    return ('#ifdef %s\n#define %s\t%s\n#else\n#define %s\t0\n#endif'
+            % (cfg, ff, cfg, ff))
+
+text = pattern.sub(guard, text)
+open(path, 'w').write(text)
+
+if fixed:
+    print('guarded against unset Kconfig bools: ' + ', '.join(fixed))
+PYEOF
 
 echo "patched $CONF:"
 grep -E '^#define (FF_FS_EXFAT|FF_LBA64|FF_USE_TRIM)' "$CONF" | sed 's/^/  /'
