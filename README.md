@@ -231,6 +231,18 @@ Three settings change, and all three matter:
 Long file names must also be on, which `sdkconfig.defaults` already
 does.
 
+To confirm it actually took, check the vendored header rather than
+trusting the script's output:
+
+```
+grep -E '^#define[ \t]+(FF_FS_EXFAT|FF_LBA64|FF_USE_TRIM)[ \t]' \
+    components/fatfs/src/ffconf.h
+```
+
+Expect `1`, `1`, `0`. If exFAT volumes still fail to mount after a full
+rebuild, this is the first thing to look at — a build that never
+recompiled `ff.c` behaves identically to one that was never patched.
+
 Two things to weigh before you rely on it. Espressif's stated reason
 for keeping exFAT off is intellectual property, not technical: their
 docs ask you to review licensing for your product and target markets
