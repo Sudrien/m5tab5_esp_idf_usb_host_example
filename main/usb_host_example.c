@@ -205,6 +205,12 @@ static void print_str_desc(const char *label, const usb_str_desc_t *desc)
         out[n++] = (c >= 0x20 && c < 0x7F) ? (char)c : '?';
     }
     out[n] = '\0';
+
+    /* Plenty of devices ship a present-but-empty manufacturer string.
+     * A label with nothing after it reads like a bug, so say nothing. */
+    if (n == 0) {
+        return;
+    }
     ESP_LOGI(TAG, "  %-12s %s", label, out);
 }
 
@@ -381,8 +387,14 @@ static void msc_mount(uint8_t addr)
     const esp_err_t ret = msc_host_vfs_register(s_msc_dev, USB_MOUNT_POINT,
                                                 &mount_config, &s_msc_vfs);
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "not mountable as FAT (%s) -- other filesystems are not read here",
-                 esp_err_to_name(ret));
+        /*
+         * ESP_FAIL here means the volume was readable but had no FAT on
+         * it. Large sticks ship exFAT from the factory, and IDF's FatFs
+         * is built with exFAT disabled, so anything over 32 GB is very
+         * likely this rather than a broken drive.
+         */
+        ESP_LOGW(TAG, "not mountable as FAT (%s)", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "exFAT and NTFS are not supported; reformat as FAT32 to list files");
         s_msc_vfs = NULL;
         return;
     }

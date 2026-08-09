@@ -51,8 +51,15 @@ event. One second between polls.
 
 The driver logs a mount failure loudly, and an empty slot fails once per
 second forever, so `sdcard_example.c` silences `sdmmc_common`,
-`sdmmc_init` and `vfs_fat_sdmmc` and decides for itself what is worth
-printing.
+`sdmmc_init`, `vfs_fat_sdmmc` and `SD_HOST`, and decides for itself what
+is worth printing.
+
+A failed mount also leaves the SDMMC host initialised with its slot
+GPIOs still checked out, so the next probe re-registers them and the
+GPIO driver reports `conflict found for GPIO[42]` — once per second,
+forever, at the exact moment you pull a card. `sd_try_mount()` calls
+`sdmmc_host_deinit()` after every failure to keep the slot clean for
+the next attempt.
 
 ### SDMMC IO power is an on-chip LDO
 
@@ -157,6 +164,22 @@ tab5_sd:   config.json                              412 bytes
 tab5_sd: 2 entries
 tab5_sd: card removed
 ```
+
+## exFAT is not supported
+
+Neither path can list an exFAT or NTFS volume. IDF builds FatFs with
+exFAT compiled out, so a stick or card larger than 32 GB — which ships
+exFAT from the factory — mounts as nothing and gets reported as such:
+
+```
+W tab5_usb: not mountable as FAT (ERROR)
+W tab5_usb: exFAT and NTFS are not supported; reformat as FAT32 to list files
+```
+
+The device details above that line are still correct; only the file
+listing is missing. Reformat as FAT32 if you want the listing. Neither
+path will reformat anything for you — `format_if_mount_failed` is
+`false` on both.
 
 ## Full-Speed devices need IDF ≥ 5.4.2
 

@@ -111,7 +111,24 @@ static esp_err_t sd_try_mount(void)
         .allocation_unit_size = 16 * 1024,
     };
 
-    return esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot, &mount_config, &s_card);
+    const esp_err_t ret = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot,
+                                                  &mount_config, &s_card);
+    if (ret != ESP_OK) {
+        /*
+         * A failed mount can leave the SDMMC host initialised with its
+         * slot GPIOs still checked out. The next attempt one second
+         * later then re-registers them and the GPIO driver complains
+         * ("conflict found for GPIO[42]") once per poll, forever.
+         *
+         * Tearing the host down after every failure keeps the slot
+         * clean for the next probe. Already-deinitialised is fine and
+         * returns ESP_ERR_INVALID_STATE, which is why this is not
+         * checked.
+         */
+        sdmmc_host_deinit();
+        s_card = NULL;
+    }
+    return ret;
 }
 
 static void sd_unmount(void)
@@ -139,7 +156,8 @@ static void sd_poll_task(void *arg)
                 /* Card answered but has no FAT filesystem on it. Worth
                  * saying once; the retry loop would repeat it forever,
                  * so back off by leaving the slot alone for a while. */
-                ESP_LOGW(TAG, "card present but not mountable as FAT");
+                ESP_LOGW(TAG, "card present but not mountable as FAT "
+                              "(exFAT and NTFS are not supported; reformat as FAT32)");
                 vTaskDelay(pdMS_TO_TICKS(5000));
             } else {
                 /* Almost always just an empty slot. */
@@ -174,6 +192,11 @@ esp_err_t sdcard_example_start(void)
     esp_log_level_set("sdmmc_common", ESP_LOG_NONE);
     esp_log_level_set("sdmmc_init", ESP_LOG_NONE);
     esp_log_level_set("vfs_fat_sdmmc", ESP_LOG_NONE);
+
+    /* These two announce themselves on every probe of an empty slot,
+     * which at one poll per second is most of the console. */
+    esp_log_level_set("SD_HOST", ESP_LOG_NONE);
+    esp_log_level_set("gpio", ESP_LOG_ERROR);
 
     ESP_LOGI(TAG, "watching microSD slot (polled; no card-detect line on this board)");
     xTaskCreate(sd_poll_task, "sd_poll", 4096, NULL, 4, NULL);
