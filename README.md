@@ -64,7 +64,7 @@ which `sdmmc_host_deinit()` emits every time it is called on an
 already-torn-down host — the normal case in the probe loop. That is an
 ordinary `ESP_LOGE` and the runtime registry reaches it.
 
-One line survives that and cannot be suppressed:
+One line from the same tag needs a different lever:
 
 ```
 I (nnn) SD_HOST: src_freq_hz: 160000000
@@ -73,10 +73,21 @@ I (nnn) SD_HOST: src_freq_hz: 160000000
 It comes from `esp_driver_sdmmc/src/sd_host_sdmmc.c` via
 `ESP_EARLY_LOGI`, the pre-scheduler logging variant, which is resolved
 against `LOG_LOCAL_LEVEL` at compile time and never consults the runtime
-tag registry. Setting the tag level cannot suppress it, even though
-the very same tag's error above is suppressed by exactly that call.
-Expect one line per probe while the slot is empty. Arguably it should be
-`ESP_EARLY_LOGD` upstream.
+tag registry — `esp_log_level_set()` cannot reach it, even though the
+very same tag's error above is suppressed by exactly that call.
+
+The top-level `CMakeLists.txt` compiles it out instead, by raising
+`LOG_LOCAL_LEVEL` for that one component:
+
+```cmake
+idf_component_get_property(sdmmc_lib esp_driver_sdmmc COMPONENT_LIB)
+target_compile_definitions(${sdmmc_lib} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_WARN)
+```
+
+Scoped on purpose: info and debug from `esp_driver_sdmmc` go, warnings
+and errors stay. Delete those two lines to get the chatter back when
+debugging card init. Arguably the line should be `ESP_EARLY_LOGD`
+upstream, which would make all of this unnecessary.
 
 That silencing needs `CONFIG_LOG_DYNAMIC_LEVEL_CONTROL=y`, which
 `sdkconfig.defaults` sets. On IDF v6 it is off by default and
