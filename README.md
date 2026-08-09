@@ -1,0 +1,167 @@
+# M5Stack Tab5 — ESP-IDF USB-A host example
+
+Bringing up the Tab5's USB-A port with plain ESP-IDF `usb_host`.
+No M5Unified, no BSP. Detects attach and detach, dumps device details,
+identifies joysticks and gamepads, and lists the files on a FAT stick.
+
+Tested on ESP-IDF **v5.5.5** and **v6.1-beta1**, on a Tab5 with ESP32-P4
+silicon rev v1.3.
+
+Companion to
+[m5tab5_esp_idf_display_example](https://github.com/Sudrien/m5tab5_esp_idf_display_example);
+this one never touches the panel, so the screen stays dark on purpose.
+Everything goes to the console over USB-C.
+
+## Why this exists
+
+The USB-A port has no VBUS at boot, and nothing says so.
+
+### USB5V_EN is not a GPIO
+
+It sits on the **second PI4IOE5V6416 I/O expander, at I2C `0x44`, pin
+`P3`**. The first expander (`0x43`) is the one that carries LCD_RST and
+EXT5V_EN, so it is easy to configure that one, see the display come up,
+and assume the I/O expander story is finished.
+
+Until P3 is driven high the port is electrically dead. The host library
+installs cleanly, the client task registers, and then nothing ever
+happens — no bus reset, no enumeration, no error, no log line. The
+failure mode is indistinguishable from a bad cable or a dead stick,
+which is where the debugging time goes.
+
+### High impedance is the second half of the same bug
+
+The expander parks pins in high impedance after reset. `OUT_SET`
+(`0x05`) sets the value; `OUT_H_IM` (`0x07`) decides whether the pin
+drives it at all. Writing only `OUT_SET` leaves P3 floating and VBUS
+off, with exactly the symptom above. Both registers, in that order,
+after `IO_DIR`.
+
+## What it reports
+
+For every device that attaches:
+
+| | |
+| --- | --- |
+| Always | speed, VID/PID, class/subclass/protocol, manufacturer / product / serial strings, per-interface breakdown |
+| HID interfaces | report descriptor size and top-level usage — Joystick, Gamepad, Mouse, Keyboard, … — plus whether boot protocol is offered |
+| Mass Storage | capacity, then mounts the first FAT volume at `/usb` and lists the root directory |
+
+Detach unmounts and logs the removal.
+
+The HID usage guess looks for the first Generic Desktop usage-page item
+(`05 01`) followed by a usage item (`09 xx`). That is not a real HID
+parser — real parsing means walking the whole item stream and tracking
+collection nesting — but for "is this a joystick" the first pair is
+right for essentially every stick and pad on the market.
+
+## Build
+
+```
+idf.py set-target esp32p4
+idf.py build flash monitor
+```
+
+`espressif/usb_host_msc` is fetched automatically by the component
+manager.
+
+Switching IDF versions? Use a **fresh shell** (`export.sh` mutates
+`PATH`, `IDF_PATH` and the Python venv for that shell only) and wipe the
+generated config, since Kconfig options get renamed across major
+versions:
+
+```
+rm -rf build sdkconfig managed_components dependencies.lock
+```
+
+## Expected output
+
+A gamepad:
+
+```
+tab5_usb: USB-A VBUS on (expander 0x44, P3)
+tab5_usb: watching USB-A port
+tab5_usb: device attached
+tab5_usb:   VID:PID      046D:C21F
+tab5_usb:   speed        Full (12 Mbps)
+tab5_usb:   class        per-interface (00/00/00)
+tab5_usb:   manufacturer Logitech
+tab5_usb:   product      Gamepad F710
+tab5_usb:   interfaces   1
+tab5_usb:   itf 0: HID (03/00/00), 2 endpoints
+tab5_usb:     HID report descriptor: 148 bytes, looks like a Gamepad
+tab5_usb: device removed
+```
+
+A FAT32 stick:
+
+```
+tab5_usb: device attached
+tab5_usb:   VID:PID      0951:1666
+tab5_usb:   speed        High (480 Mbps)
+tab5_usb:   class        per-interface (00/00/00)
+tab5_usb:   product      DataTraveler 3.0
+tab5_usb:   interfaces   1
+tab5_usb:   itf 0: Mass Storage (08/06/50), 2 endpoints
+tab5_usb:     mass storage; the MSC driver will try to mount it
+tab5_usb: mass storage device on address 1
+tab5_usb:   capacity     29820 MB (61071360 x 512 byte sectors)
+tab5_usb: mounted FAT volume at /usb
+tab5_usb: contents of /usb:
+tab5_usb:   firmware.bin                             1048576 bytes
+tab5_usb:   logs                                     <DIR>
+tab5_usb: 2 entries
+```
+
+## Full-Speed devices need IDF ≥ 5.4.2
+
+Root-port reset for Full-Speed devices behind the P4's high-speed
+controller was broken in earlier releases. The symptom is a loop of
+
+```
+E HUB: Root port reset failed
+```
+
+roughly every 2.3 seconds, while High-Speed devices on the same port
+enumerate without complaint. If joysticks and keyboards fail but flash
+drives work, check the IDF version before the hardware. `idf_component.yml`
+pins `>=5.4.2` for this reason.
+
+## Design notes
+
+`format_if_mount_failed` is `false`. A stick that is not FAT gets
+reported and left alone; silently reformatting somebody's ext4 or
+exFAT drive because the example wanted a mount point is not a
+reasonable default.
+
+Only the first FAT volume is mounted. Multi-partition sticks show their
+first partition and nothing else.
+
+The HID report descriptor is fetched with a class-specific
+`GET_DESCRIPTOR` on EP0 with the *interface* as recipient, which is why
+it cannot go through `usb_host_get_config_descriptor()` and friends.
+
+`usb_lib_task` has to exist and has to run. It drives enumeration,
+transfer completion, and the reference counting that decides when a
+device object may be freed. Without it the client registers and then
+sits there forever, which looks like the VBUS bug but isn't.
+
+## Notes on the checked-in config
+
+`partitions.csv` matches the Arduino core's `app3M_fat9M_16MB` scheme so
+an IDF build and an Arduino build can share a board. Delete it and drop
+`CONFIG_PARTITION_TABLE_CUSTOM*` from `sdkconfig.defaults` if you don't
+need that.
+
+`CONFIG_ESP32P4_SELECTS_REV_LESS_V3` is required for rev v1.3 silicon —
+without it esptool refuses to flash.
+
+`CONFIG_FATFS_LFN_HEAP` matters more than it looks. Without long file
+name support every entry in a directory listing comes back as a mangled
+8.3 name, which reads like a corrupt filesystem rather than a missing
+Kconfig option.
+
+## Licence
+
+MIT, see `LICENSE`. The MSC host driver is Espressif's, Apache-2.0,
+pulled unmodified from the component registry.

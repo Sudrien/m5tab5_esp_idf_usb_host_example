@@ -1,0 +1,26 @@
+# Minimal deltas from the ESP32-P4 defaults. Everything not listed here
+# falls back to the IDF default on purpose.
+
+# Tab5 silicon is ESP32-P4 rev v1.3. Without this the build targets rev
+# v3.1+ and esptool refuses to flash.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+
+# 16 MB flash; the 2 MB default warns on every boot.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# Console over the USB-C port, so the USB-A port stays free for the
+# device under test.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Use the checked-in partitions.csv. Without these two the build silently
+# falls back to the default table and ignores that file.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# FAT32 volumes generally use long file names, and the default 8.3-only
+# config silently mangles every entry in a directory listing.
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_CODEPAGE_437=y
+
+CONFIG_FREERTOS_HZ=1000
