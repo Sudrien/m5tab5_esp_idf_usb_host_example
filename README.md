@@ -1,8 +1,9 @@
-# M5Stack Tab5 — ESP-IDF USB-A host example
+# M5Stack Tab5 — ESP-IDF USB-A host and microSD example
 
-Bringing up the Tab5's USB-A port with plain ESP-IDF `usb_host`.
-No M5Unified, no BSP. Detects attach and detach, dumps device details,
-identifies joysticks and gamepads, and lists the files on a FAT stick.
+Bringing up the Tab5's removable storage and peripheral ports with plain
+ESP-IDF. No M5Unified, no BSP. Detects attach and detach on both USB-A
+and the microSD slot, dumps device details, identifies joysticks and
+gamepads, and lists the files on any FAT volume it finds.
 
 Tested on ESP-IDF **v5.5.5** and **v6.1-beta1**, on a Tab5 with ESP32-P4
 silicon rev v1.3.
@@ -37,6 +38,28 @@ drives it at all. Writing only `OUT_SET` leaves P3 floating and VBUS
 off, with exactly the symptom above. Both registers, in that order,
 after `IO_DIR`.
 
+### The microSD slot has no card-detect line
+
+M5's BSP passes `GPIO_NUM_NC` for it, and the schematic agrees: the
+switch in the connector is not wired to the SoC. There is no interrupt
+to hang a hotplug handler off.
+
+So presence is polled. Not mounted → try to mount, and treat failure as
+the ordinary state of an empty slot. Mounted → send `SEND_STATUS`; a
+card that has been pulled stops answering, and that is the removal
+event. One second between polls.
+
+The driver logs a mount failure loudly, and an empty slot fails once per
+second forever, so `sdcard_example.c` silences `sdmmc_common`,
+`sdmmc_init` and `vfs_fat_sdmmc` and decides for itself what is worth
+printing.
+
+### SDMMC IO power is an on-chip LDO
+
+Channel 4, via `sd_pwr_ctrl_new_on_chip_ldo()`. Skip it and the bus
+lines have no supply, so every card reads as absent — identical to an
+empty slot, and easy to spend an afternoon on.
+
 ## What it reports
 
 For every device that attaches:
@@ -48,6 +71,10 @@ For every device that attaches:
 | Mass Storage | capacity, then mounts the first FAT volume at `/usb` and lists the root directory |
 
 Detach unmounts and logs the removal.
+
+For every microSD card inserted: name, SDSC vs SDHC/SDXC, capacity, bus
+speed and width, then a mount at `/sd` and a root listing. Removal is
+noticed within about a second.
 
 The HID usage guess looks for the first Generic Desktop usage-page item
 (`05 01`) followed by a usage item (`09 xx`). That is not a real HID
@@ -113,6 +140,24 @@ tab5_usb:   logs                                     <DIR>
 tab5_usb: 2 entries
 ```
 
+A microSD card:
+
+```
+tab5_sd: SDMMC IO power up (LDO ch4)
+tab5_sd: watching microSD slot (polled; no card-detect line on this board)
+tab5_sd: card inserted
+tab5_sd:   name         SD32G
+tab5_sd:   type         SDHC/SDXC
+tab5_sd:   capacity     30436 MB
+tab5_sd:   speed        40000 kHz
+tab5_sd:   bus width    4-bit
+tab5_sd: contents of /sd:
+tab5_sd:   DCIM                                     <DIR>
+tab5_sd:   config.json                              412 bytes
+tab5_sd: 2 entries
+tab5_sd: card removed
+```
+
 ## Full-Speed devices need IDF ≥ 5.4.2
 
 Root-port reset for Full-Speed devices behind the P4's high-speed
@@ -140,6 +185,11 @@ first partition and nothing else.
 The HID report descriptor is fetched with a class-specific
 `GET_DESCRIPTOR` on EP0 with the *interface* as recipient, which is why
 it cannot go through `usb_host_get_config_descriptor()` and friends.
+
+Pulling a card mid-write cannot be made safe from this side. The VFS
+starts returning errors on already-open descriptors and anything
+buffered is lost; the poll loop only tells you it happened. This example
+only ever reads.
 
 `usb_lib_task` has to exist and has to run. It drives enumeration,
 transfer completion, and the reference counting that decides when a

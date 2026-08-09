@@ -31,10 +31,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <dirent.h>
-#include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -45,6 +42,9 @@
 #include "msc_host_vfs.h"
 #include "driver/i2c_master.h"
 #include "usb/usb_host.h"
+
+#include "fs_list.h"
+#include "sdcard_example.h"
 
 static const char *TAG = "tab5_usb";
 
@@ -355,35 +355,6 @@ static void report_device(usb_device_handle_t dev)
 /* Mass storage                                                        */
 /* ------------------------------------------------------------------ */
 
-static void list_directory(const char *path)
-{
-    DIR *dir = opendir(path);
-    if (dir == NULL) {
-        ESP_LOGE(TAG, "cannot open %s", path);
-        return;
-    }
-
-    ESP_LOGI(TAG, "contents of %s:", path);
-    struct dirent *entry;
-    int count = 0;
-    while ((entry = readdir(dir)) != NULL) {
-        char full[300];
-        snprintf(full, sizeof(full), "%s/%s", path, entry->d_name);
-
-        struct stat st;
-        if (entry->d_type == DT_DIR) {
-            ESP_LOGI(TAG, "  %-40s <DIR>", entry->d_name);
-        } else if (stat(full, &st) == 0) {
-            ESP_LOGI(TAG, "  %-40s %ld bytes", entry->d_name, (long)st.st_size);
-        } else {
-            ESP_LOGI(TAG, "  %-40s ?", entry->d_name);
-        }
-        count++;
-    }
-    closedir(dir);
-    ESP_LOGI(TAG, "%d entries", count);
-}
-
 static void msc_mount(uint8_t addr)
 {
     ESP_ERROR_CHECK(msc_host_install_device(addr, &s_msc_dev));
@@ -414,7 +385,7 @@ static void msc_mount(uint8_t addr)
     }
 
     ESP_LOGI(TAG, "mounted FAT volume at %s", USB_MOUNT_POINT);
-    list_directory(USB_MOUNT_POINT);
+    fs_list_directory(TAG, USB_MOUNT_POINT);
 }
 
 static void msc_unmount(void)
@@ -551,6 +522,7 @@ static esp_err_t usb_host_example_start(void)
 void app_main(void)
 {
     ESP_ERROR_CHECK(usb_host_example_start());
+    ESP_ERROR_CHECK(sdcard_example_start());
 
     /* Everything from here on is driven by the host library, the client
      * task and the MSC driver task. */
