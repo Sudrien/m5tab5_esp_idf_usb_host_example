@@ -203,8 +203,17 @@ esp_err_t sdcard_example_start(void)
      *
      * All of this needs CONFIG_LOG_DYNAMIC_LEVEL_CONTROL, which
      * sdkconfig.defaults sets. Without it esp_log_level_set() compiles
-     * to nothing and the console fills up regardless. */
-    esp_log_level_set("SD_HOST", ESP_LOG_NONE);
+     * to nothing and the console fills up regardless.
+     *
+     * Not silenceable, and deliberately not attempted here: SD_HOST's
+     *
+     *   I (nnn) SD_HOST: src_freq_hz: 160000000
+     *
+     * from esp_driver_sdmmc/src/sd_host_sdmmc.c. It uses
+     * ESP_EARLY_LOGI, the pre-scheduler variant, which resolves against
+     * LOG_LOCAL_LEVEL at compile time and bypasses the runtime tag
+     * registry entirely. esp_log_level_set("SD_HOST", ...) is accepted
+     * and does nothing. Expect one such line per probe. */
     esp_log_level_set("sdmmc_periph", ESP_LOG_NONE);
     esp_log_level_set("gpio", ESP_LOG_ERROR);
 

@@ -51,8 +51,22 @@ event. One second between polls.
 
 The driver logs a mount failure loudly, and an empty slot fails once per
 second forever, so `sdcard_example.c` silences `sdmmc_common`,
-`sdmmc_init`, `vfs_fat_sdmmc`, `SD_HOST` and `sdmmc_periph`, and decides
-for itself what is worth printing.
+`sdmmc_init`, `vfs_fat_sdmmc` and `sdmmc_periph`, and decides for itself
+what is worth printing.
+
+One line survives that and cannot be suppressed:
+
+```
+I (nnn) SD_HOST: src_freq_hz: 160000000
+```
+
+It comes from `esp_driver_sdmmc/src/sd_host_sdmmc.c` via
+`ESP_EARLY_LOGI`, the pre-scheduler logging variant, which is resolved
+against `LOG_LOCAL_LEVEL` at compile time and never consults the runtime
+tag registry. `esp_log_level_set("SD_HOST", ESP_LOG_NONE)` is accepted
+and has no effect, so this example does not call it. Expect one line per
+probe while the slot is empty. Arguably it should be `ESP_EARLY_LOGD`
+upstream.
 
 That silencing needs `CONFIG_LOG_DYNAMIC_LEVEL_CONTROL=y`, which
 `sdkconfig.defaults` sets. On IDF v6 it is off by default and
