@@ -5,6 +5,7 @@
  */
 
 #include <dirent.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <sys/stat.h>
 
@@ -31,7 +32,28 @@ void fs_list_directory(const char *tag, const char *path)
         if (entry->d_type == DT_DIR) {
             ESP_LOGI(tag, "  %-40s <DIR>", entry->d_name);
         } else if (stat(full, &st) == 0) {
-            ESP_LOGI(tag, "  %-40s %ld bytes", entry->d_name, (long)st.st_size);
+            /*
+             * off_t is 32-bit and signed here, so a file over 2 GB
+             * prints as a negative number if taken at face value. The
+             * bits are right, the sign is not: reinterpret as unsigned
+             * and anything up to 4 GB reads correctly.
+             *
+             * Past 4 GB the value has genuinely wrapped and there is
+             * nothing to recover -- FatFs hands VFS a 32-bit size. exFAT
+             * volumes happily hold larger files than that, so flag the
+             * ones sitting at the ceiling rather than print a confident
+             * wrong number.
+             */
+            const unsigned long size = (unsigned long)(uint32_t)st.st_size;
+            if (size >= 0xFFFFF000UL) {
+                ESP_LOGI(tag, "  %-40s >= %lu bytes (32-bit size, may have wrapped)",
+                         entry->d_name, size);
+            } else if (size >= 1024UL * 1024UL) {
+                ESP_LOGI(tag, "  %-40s %lu bytes (%lu MB)",
+                         entry->d_name, size, size / (1024UL * 1024UL));
+            } else {
+                ESP_LOGI(tag, "  %-40s %lu bytes", entry->d_name, size);
+            }
         } else {
             ESP_LOGI(tag, "  %-40s ?", entry->d_name);
         }

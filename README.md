@@ -270,6 +270,19 @@ whatever IDF version you ran the script under, so it will not follow
 IDF upgrades and will drift silently. Re-run the script after switching
 IDF versions.
 
+### File sizes above 2 GB
+
+`stat()` hands back a 32-bit signed `off_t`, so a 3 GB file reads as a
+negative number if printed as-is. `fs_list.c` reinterprets it as
+unsigned, which is correct up to 4 GB.
+
+Past 4 GB the value has genuinely wrapped — FatFs gives VFS a 32-bit
+size and the high bits are gone. exFAT volumes hold larger files than
+that quite happily, so anything at the ceiling is reported as
+`>= N bytes (32-bit size, may have wrapped)` rather than as a confident
+wrong number. There is no fix for this at the example's level; it is a
+limit of the VFS interface.
+
 ## Full-Speed devices need IDF ≥ 5.4.2
 
 Root-port reset for Full-Speed devices behind the P4's high-speed
