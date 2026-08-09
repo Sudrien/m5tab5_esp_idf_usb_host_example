@@ -123,8 +123,9 @@ static esp_err_t sd_try_mount(void)
          * Tearing the host down after every failure keeps the slot
          * clean for the next probe. The return value is deliberately
          * ignored: when the mount helper already cleaned up, this is a
-         * no-op that fails, and sdmmc_periph logs its own error about
-         * it. That tag is silenced in sdcard_example_start().
+         * no-op that fails and logs its own error about it -- under the
+         * sdmmc_periph tag on some IDF versions, SD_HOST on others.
+         * Both are silenced in sdcard_example_start().
          */
         (void)sdmmc_host_deinit();
         s_card = NULL;
@@ -205,15 +206,24 @@ esp_err_t sdcard_example_start(void)
      * sdkconfig.defaults sets. Without it esp_log_level_set() compiles
      * to nothing and the console fills up regardless.
      *
-     * Not silenceable, and deliberately not attempted here: SD_HOST's
+     * SD_HOST is set to NONE for one specific line -- the
+     *
+     *   E (nnn) SD_HOST: invalid argument: null pointer
+     *
+     * that sdmmc_host_deinit() emits when the host is already torn
+     * down, which is the usual case in the probe loop below. That is an
+     * ordinary ESP_LOGE and the runtime registry does reach it.
+     *
+     * It does NOT reach the other SD_HOST line,
      *
      *   I (nnn) SD_HOST: src_freq_hz: 160000000
      *
-     * from esp_driver_sdmmc/src/sd_host_sdmmc.c. It uses
-     * ESP_EARLY_LOGI, the pre-scheduler variant, which resolves against
-     * LOG_LOCAL_LEVEL at compile time and bypasses the runtime tag
-     * registry entirely. esp_log_level_set("SD_HOST", ...) is accepted
-     * and does nothing. Expect one such line per probe. */
+     * because that one uses ESP_EARLY_LOGI, the pre-scheduler variant,
+     * resolved against LOG_LOCAL_LEVEL at compile time and never
+     * consulting the tag registry. Setting the level here cannot
+     * suppress it; expect one such line per probe of an empty slot.
+     * Two lines, one tag, only one of them silenceable. */
+    esp_log_level_set("SD_HOST", ESP_LOG_NONE);
     esp_log_level_set("sdmmc_periph", ESP_LOG_NONE);
     esp_log_level_set("gpio", ESP_LOG_ERROR);
 
