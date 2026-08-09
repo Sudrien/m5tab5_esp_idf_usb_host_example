@@ -20,9 +20,9 @@ set -euo pipefail
 DEST="components/fatfs"
 
 if [ "${1:-}" = "--revert" ]; then
-    rm -rf "$DEST"
-    echo "removed $DEST; rebuild to go back to stock FAT-only FatFs"
-    echo "run: rm -rf build sdkconfig"
+    rm -rf "$DEST" build sdkconfig
+    echo "removed $DEST, build/ and sdkconfig; back to stock FAT-only FatFs"
+    echo "now run: idf.py build flash monitor"
     exit 0
 fi
 
@@ -63,10 +63,29 @@ sed -i 's/^#define FF_LBA64\t*0/#define FF_LBA64\t1/' "$CONF"
 # ESP_ERR_INVALID_RESPONSE from the trim path.
 sed -i 's/^#define FF_USE_TRIM\t*1/#define FF_USE_TRIM\t0/' "$CONF"
 
+# ffconf.h in IDF pulls most of its settings from Kconfig symbols that
+# the component's own Kconfig defines. Copying the component brings that
+# Kconfig along, so the symbols should resolve -- but if a symbol is
+# missing, every use of it fails to compile with "undeclared". Check the
+# one that has bitten this before, and pin it to a literal if the
+# Kconfig in this IDF version does not define it.
+if ! grep -q 'config FATFS_USE_LABEL' "$DEST/Kconfig" 2>/dev/null; then
+    echo "note: FATFS_USE_LABEL not in this IDF's fatfs Kconfig; pinning FF_USE_LABEL to 1"
+    sed -i 's|^#define FF_USE_LABEL\t*CONFIG_FATFS_USE_LABEL|#define FF_USE_LABEL\t1|' "$CONF"
+fi
+
 echo "patched $CONF:"
 grep -E '^#define (FF_FS_EXFAT|FF_LBA64|FF_USE_TRIM)' "$CONF" | sed 's/^/  /'
 echo
 echo "exFAT needs long file names, which sdkconfig.defaults already"
 echo "enables (CONFIG_FATFS_LFN_HEAP)."
 echo
-echo "now run: rm -rf build sdkconfig && idf.py build flash monitor"
+# A sdkconfig generated before components/fatfs existed does not carry
+# that component's Kconfig symbols, and the build then compiles the
+# vendored ffconf.h against the stale config header. Symptom is
+# "CONFIG_FATFS_USE_LABEL undeclared". Force a regeneration rather than
+# leaving it to be remembered.
+rm -rf build sdkconfig
+echo "removed build/ and sdkconfig so Kconfig is regenerated"
+echo
+echo "now run: idf.py build flash monitor"

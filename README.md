@@ -191,9 +191,16 @@ modified:
 
 ```
 ./tools/enable_exfat.sh
-rm -rf build sdkconfig
 idf.py build flash monitor
 ```
+
+The script deletes `build/` and `sdkconfig` itself. That is not
+housekeeping: a `sdkconfig` generated before `components/fatfs/` existed
+carries none of that component's Kconfig symbols, and the build then
+compiles the vendored `ffconf.h` against the stale config header. It
+fails as `'CONFIG_FATFS_USE_LABEL' undeclared`, which points at a line
+of Espressif's code and gives no hint that the actual problem is a
+config file from thirty seconds ago.
 
 `./tools/enable_exfat.sh --revert` deletes the vendored copy.
 
