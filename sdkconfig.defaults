@@ -1,6 +1,12 @@
 # Minimal deltas from the ESP32-P4 defaults. Everything not listed here
 # falls back to the IDF default on purpose.
 
+# Pin the target. Without this, anything that deletes sdkconfig (a clean
+# checkout, tools/enable_exfat.sh, idf.py fullclean) regenerates it with
+# IDF's default target of esp32, and the build then fails looking for
+# xtensa-esp32-elf-gcc on a RISC-V project.
+CONFIG_IDF_TARGET="esp32p4"
+
 # Tab5 silicon is ESP32-P4 rev v1.3. Without this the build targets rev
 # v3.1+ and esptool refuses to flash.
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y

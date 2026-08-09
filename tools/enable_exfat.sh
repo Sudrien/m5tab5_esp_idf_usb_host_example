@@ -22,6 +22,7 @@ DEST="components/fatfs"
 if [ "${1:-}" = "--revert" ]; then
     rm -rf "$DEST" build sdkconfig
     echo "removed $DEST, build/ and sdkconfig; back to stock FAT-only FatFs"
+    echo "(sdkconfig.defaults pins CONFIG_IDF_TARGET, so the target survives this)"
     echo "now run: idf.py build flash monitor"
     exit 0
 fi
@@ -87,5 +88,6 @@ echo
 # leaving it to be remembered.
 rm -rf build sdkconfig
 echo "removed build/ and sdkconfig so Kconfig is regenerated"
+echo "(sdkconfig.defaults pins CONFIG_IDF_TARGET, so the target survives this)"
 echo
 echo "now run: idf.py build flash monitor"

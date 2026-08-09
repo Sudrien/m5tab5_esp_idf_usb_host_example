@@ -92,9 +92,13 @@ right for essentially every stick and pad on the market.
 ## Build
 
 ```
-idf.py set-target esp32p4
 idf.py build flash monitor
 ```
+
+`sdkconfig.defaults` pins `CONFIG_IDF_TARGET="esp32p4"`, so no
+`idf.py set-target` is needed and, more to the point, deleting
+`sdkconfig` cannot silently drop you back to the default `esp32` target
+and a toolchain error about `xtensa-esp32-elf-gcc`.
 
 `espressif/usb_host_msc` is fetched automatically by the component
 manager.
