@@ -71,9 +71,12 @@ static const char *TAG = "tab5_usb";
 #define USB_MOUNT_POINT             "/usb"
 #define REPORT_DESC_MAX             (512)
 
-/* HID class-specific descriptor and request numbers. */
-#define USB_CLASS_HID               (0x03)
-#define USB_CLASS_MSC               (0x08)
+/*
+ * Device class codes come from usb_types_ch9.h, which arrives via
+ * usb_host.h -- do not redefine them here, the stack already has the
+ * whole ch9 table. Only the HID class-specific descriptor type is
+ * ours, since it is not a ch9 constant.
+ */
 #define HID_DESC_TYPE_REPORT        (0x22)
 
 static i2c_master_bus_handle_t s_i2c_bus = NULL;
@@ -176,7 +179,7 @@ static const char *class_str(uint8_t bClass)
     case 0x05: return "Physical";
     case 0x06: return "Image";
     case 0x07: return "Printer";
-    case USB_CLASS_MSC: return "Mass Storage";
+    case USB_CLASS_MASS_STORAGE: return "Mass Storage";
     case 0x09: return "Hub";
     case 0x0A: return "CDC-Data";
     case 0x0B: return "Smart Card";
@@ -345,7 +348,7 @@ static void report_device(usb_device_handle_t dev)
 
         if (intf->bInterfaceClass == USB_CLASS_HID) {
             report_hid_interface(dev, intf);
-        } else if (intf->bInterfaceClass == USB_CLASS_MSC) {
+        } else if (intf->bInterfaceClass == USB_CLASS_MASS_STORAGE) {
             ESP_LOGI(TAG, "    mass storage; the MSC driver will try to mount it");
         }
     }
