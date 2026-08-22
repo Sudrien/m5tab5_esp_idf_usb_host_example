@@ -311,12 +311,34 @@ IDF versions.
 negative number if printed as-is. `fs_list.c` reinterprets it as
 unsigned, which is correct up to 4 GB.
 
-Past 4 GB the value has genuinely wrapped — FatFs gives VFS a 32-bit
-size and the high bits are gone. exFAT volumes hold larger files than
-that quite happily, so anything at the ceiling is reported as
-`>= N bytes (32-bit size, may have wrapped)` rather than as a confident
-wrong number. There is no fix for this at the example's level; it is a
-limit of the VFS interface.
+Past 4 GB the VFS value has genuinely wrapped — FatFs gives VFS a
+32-bit size and the high bits are gone. The failure is quiet rather
+than loud: a 5 GB file prints as 705 MB, which is a plausible number.
+
+With exFAT enabled there is a way out, and it is the same one the
+[map project](https://github.com/Sudrien/m5tab5_m135_gnss_protomaps_live_area_map)
+uses in `bigfile.cpp` to read a 126 GB `.pmtiles`: skip the VFS and ask
+FatFs, whose `FSIZE_t` is 64-bit once `FF_FS_EXFAT` is on.
+`esp_vfs_fat_*_mount()` registers a FatFs drive and then wraps it, so
+`f_stat("0:/planet.pmtiles")` reaches the same filesystem `readdir()`
+just walked. `fs_list.c` does that for every entry it lists and prints
+the real size.
+
+Which FatFs drive number a mount point was given is not discoverable —
+IDF exposes no way to ask, and each mount simply takes the first free
+`pdrv`, so with both a stick and a card present the numbering follows
+plug order. The entry name bridges it: the name came from enumerating
+that volume, so it is definitionally on it. Each drive is `f_stat`ed
+and the one whose low 32 bits match what `stat()` already returned
+wins. Two media holding a same-named file whose sizes also agree
+modulo 4 GB is ambiguous, and that case falls back to the 32-bit path
+rather than guessing.
+
+Without `components/fatfs/` (`./tools/enable_exfat.sh`) `FSIZE_t` is
+32-bit, the 64-bit path is compiled out, and the old behaviour is what
+you get: correct below 4 GB, and `>= N bytes (32-bit size, may have
+wrapped)` at the ceiling. That is also the FAT32 answer, where a single
+file cannot exceed 4 GB in the first place.
 
 ## Full-Speed devices need IDF ≥ 5.4.2
 
