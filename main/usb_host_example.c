@@ -45,6 +45,7 @@
 
 #include "fs_list.h"
 #include "sdcard_example.h"
+#include "uac_example.h"
 
 static const char *TAG = "tab5_usb";
 
@@ -356,6 +357,9 @@ static void report_device(usb_device_handle_t dev)
             report_hid_interface(dev, intf);
         } else if (intf->bInterfaceClass == USB_CLASS_MASS_STORAGE) {
             ESP_LOGI(TAG, "    mass storage; the MSC driver will try to mount it");
+        } else if (intf->bInterfaceClass == 0x01 /* Audio, no USB_CLASS_* constant for it */ &&
+                   intf->bInterfaceSubClass == 0x02 /* UAC_SUBCLASS_AUDIOSTREAMING */) {
+            ESP_LOGI(TAG, "    audio streaming; the UAC driver will try to open it");
         }
     }
 }
@@ -537,6 +541,7 @@ static esp_err_t usb_host_example_start(void)
 void app_main(void)
 {
     ESP_ERROR_CHECK(usb_host_example_start());
+    ESP_ERROR_CHECK(uac_example_start());
     ESP_ERROR_CHECK(sdcard_example_start());
 
     /* Everything from here on is driven by the host library, the client
