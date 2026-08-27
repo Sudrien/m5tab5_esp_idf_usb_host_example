@@ -55,6 +55,15 @@ static uac_host_device_handle_t s_rx_dev = NULL; /* microphone */
 static uac_host_device_handle_t s_tx_dev = NULL; /* speaker */
 static TaskHandle_t s_loopback_task = NULL;
 
+/* Channel counts of whatever format each side actually started with --
+ * needed because the mic and speaker interfaces are independent and
+ * very commonly disagree (e.g. a mono mic feeding a stereo speaker).
+ * Raw byte-for-byte copying between streams with different channel
+ * counts reinterprets samples as the wrong channel, which plays back at
+ * double speed and sounds like noise rather than like the source. */
+static uint8_t s_rx_channels = 0;
+static uint8_t s_tx_channels = 0;
+
 /* ------------------------------------------------------------------ */
 /* Format selection                                                    */
 /* ------------------------------------------------------------------ */
@@ -151,9 +160,70 @@ static void report_uac_device(uac_host_device_handle_t dev, const char *directio
 /* Loopback                                                            */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Convert a block of 16-bit PCM frames from rx_channels to tx_channels.
+ * Only mono<->stereo conversion is handled, which covers the actual
+ * case seen in practice (mono headset mic, stereo headset speaker);
+ * anything else (e.g. multichannel mics) falls back to a raw copy
+ * truncated/padded to fit, since there is no single correct downmix.
+ *
+ * in_bytes must be a whole number of rx_channels frames; any odd
+ * trailing bytes are dropped rather than copied half a frame, which is
+ * what produced the "banging" noise before this existed -- reinterpreting
+ * a mono sample stream as stereo (or vice versa) shifts every sample
+ * after the first mismatch into the wrong channel.
+ */
+static size_t convert_channels(const uint8_t *in, size_t in_bytes, uint8_t rx_channels,
+                                uint8_t *out, size_t out_capacity, uint8_t tx_channels)
+{
+    const size_t in_frame_bytes = 2u * rx_channels;
+    const size_t out_frame_bytes = 2u * tx_channels;
+    const size_t frames = in_bytes / in_frame_bytes;
+    size_t out_len = 0;
+
+    if (rx_channels == tx_channels) {
+        out_len = frames * in_frame_bytes;
+        if (out_len > out_capacity) {
+            out_len = (out_capacity / in_frame_bytes) * in_frame_bytes;
+        }
+        memcpy(out, in, out_len);
+        return out_len;
+    }
+
+    for (size_t f = 0; f < frames; f++) {
+        if ((out_len + out_frame_bytes) > out_capacity) {
+            break;
+        }
+        const uint8_t *src = in + f * in_frame_bytes;
+        uint8_t *dst = out + out_len;
+
+        if (rx_channels == 1 && tx_channels == 2) {
+            /* Duplicate the one mono sample into both output channels. */
+            memcpy(dst, src, 2);
+            memcpy(dst + 2, src, 2);
+        } else if (rx_channels == 2 && tx_channels == 1) {
+            /* Drop the second channel; a proper mixdown would average
+             * L and R, but for a loopback demo the extra arithmetic
+             * buys nothing audible. */
+            memcpy(dst, src, 2);
+        } else {
+            /* Unsupported channel-count pair: copy what overlaps and
+             * leave the rest of the frame at whatever was already in
+             * the output buffer. Rare in practice for USB headsets. */
+            const size_t common = (in_frame_bytes < out_frame_bytes) ? in_frame_bytes : out_frame_bytes;
+            memcpy(dst, src, common);
+        }
+        out_len += out_frame_bytes;
+    }
+    return out_len;
+}
+
 static void loopback_task(void *arg)
 {
-    uint8_t buf[LOOPBACK_CHUNK];
+    uint8_t in_buf[LOOPBACK_CHUNK];
+    /* Mono->stereo can double the frame size, so the output side needs
+     * headroom over the raw read chunk. */
+    uint8_t out_buf[LOOPBACK_CHUNK * 2];
 
     ESP_LOGI(TAG, "loopback started: mic -> speaker");
     while (1) {
@@ -163,18 +233,34 @@ static void loopback_task(void *arg)
             continue;
         }
 
+        /* Snapshot both counts once: a disconnect on the other task can
+         * zero them between the read and the convert, and convert_channels
+         * divides by them. */
+        const uint8_t rx_ch = s_rx_channels;
+        const uint8_t tx_ch = s_tx_channels;
+        if (rx_ch == 0 || tx_ch == 0) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
         uint32_t bytes_read = 0;
-        const esp_err_t rd = uac_host_device_read(s_rx_dev, buf, sizeof(buf), &bytes_read,
+        const esp_err_t rd = uac_host_device_read(s_rx_dev, in_buf, sizeof(in_buf), &bytes_read,
                                                    pdMS_TO_TICKS(STREAM_READ_TIMEOUT_MS));
         if (rd != ESP_OK || bytes_read == 0) {
             continue;
         }
 
-        const esp_err_t wr = uac_host_device_write(s_tx_dev, buf, bytes_read,
+        const size_t out_len = convert_channels(in_buf, bytes_read, rx_ch,
+                                                out_buf, sizeof(out_buf), tx_ch);
+        if (out_len == 0) {
+            continue;
+        }
+
+        const esp_err_t wr = uac_host_device_write(s_tx_dev, out_buf, out_len,
                                                     pdMS_TO_TICKS(STREAM_WRITE_TIMEOUT_MS));
         if (wr != ESP_OK) {
-            ESP_LOGW(TAG, "speaker write dropped %lu bytes (%s)",
-                     (unsigned long)bytes_read, esp_err_to_name(wr));
+            ESP_LOGW(TAG, "speaker write dropped %u bytes (%s)",
+                     (unsigned)out_len, esp_err_to_name(wr));
         }
     }
 }
@@ -200,8 +286,10 @@ static void uac_device_event_cb(uac_host_device_handle_t dev, const uac_host_dev
         uac_host_device_close(dev);
         if (is_rx && s_rx_dev == dev) {
             s_rx_dev = NULL;
+            s_rx_channels = 0;
         } else if (!is_rx && s_tx_dev == dev) {
             s_tx_dev = NULL;
+            s_tx_channels = 0;
         }
         break;
 
@@ -279,9 +367,14 @@ static void handle_connect(uint8_t addr, uint8_t iface_num, bool is_rx)
              alt, param.channels, param.bit_resolution,
              (unsigned long)stream_config.sample_freq);
 
+    /* Record the channel count before publishing the handle: the
+     * loopback task keys off the handle being non-NULL, so setting the
+     * handle first would let it run one pass with a stale count. */
     if (is_rx) {
+        s_rx_channels = param.channels;
         s_rx_dev = dev;
     } else {
+        s_tx_channels = param.channels;
         s_tx_dev = dev;
     }
     start_loopback_task_if_needed();

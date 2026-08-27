@@ -31,6 +31,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_check.h"
@@ -297,14 +299,403 @@ static const char *hid_guess_usage(const uint8_t *desc, size_t len)
     return "vendor-defined or non-desktop";
 }
 
-static void report_hid_interface(usb_device_handle_t dev, const usb_intf_desc_t *intf)
+/* ------------------------------------------------------------------ */
+/* Raw HID input reports                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Plenty of composite devices refuse the class-specific GET_DESCRIPTOR
+ * for the report descriptor (the C-Media headset chips are a well known
+ * example -- they answer the standard descriptors fine and then stall
+ * EP0 for this one). Without the descriptor we cannot know the report
+ * layout, but the interrupt IN endpoint still delivers reports, and the
+ * interface protocol byte tells us if it is a boot-protocol keyboard or
+ * mouse, whose layouts are fixed by spec.
+ *
+ * So: claim the interface, poll the endpoint, dump the raw bytes, and
+ * decode them when the protocol says we can. For everything else --
+ * headset volume keys are Consumer Control, not Generic Desktop -- the
+ * raw hex plus the changed-byte diff is enough to work out which
+ * button is which by pressing them.
+ */
+
+#define HID_MAX_IN_REPORT       (16)
+
+typedef struct {
+    usb_device_handle_t dev;
+    usb_transfer_t     *transfer;
+    SemaphoreHandle_t   done;
+    uint8_t itf_num;
+    uint8_t protocol;      /* bInterfaceProtocol: 1 = keyboard, 2 = mouse */
+    uint8_t prev[HID_MAX_IN_REPORT];
+    uint8_t prev_len;
+    bool    have_prev;
+} hid_poll_ctx_t;
+
+/* HID Usage Table, Keyboard/Keypad page (0x07). Index is the usage ID
+ * in the boot keyboard's key array. Only the printable/named range is
+ * covered; anything above is reported by number. */
+static const char *hid_keycode_name(uint8_t code)
+{
+    static const char *named[] = {
+        [0x28] = "Enter",     [0x29] = "Esc",       [0x2A] = "Backspace",
+        [0x2B] = "Tab",       [0x2C] = "Space",     [0x2D] = "-",
+        [0x2E] = "=",         [0x2F] = "[",         [0x30] = "]",
+        [0x31] = "\\",        [0x33] = ";",         [0x34] = "'",
+        [0x35] = "`",         [0x36] = ",",         [0x37] = ".",
+        [0x38] = "/",         [0x39] = "CapsLock",
+        [0x3A] = "F1",  [0x3B] = "F2",  [0x3C] = "F3",  [0x3D] = "F4",
+        [0x3E] = "F5",  [0x3F] = "F6",  [0x40] = "F7",  [0x41] = "F8",
+        [0x42] = "F9",  [0x43] = "F10", [0x44] = "F11", [0x45] = "F12",
+        [0x4F] = "Right", [0x50] = "Left", [0x51] = "Down", [0x52] = "Up",
+    };
+
+    static char buf[16];
+
+    if (code >= 0x04 && code <= 0x1D) {         /* a..z */
+        buf[0] = 'a' + (code - 0x04);
+        buf[1] = '\0';
+        return buf;
+    }
+    if (code >= 0x1E && code <= 0x26) {         /* 1..9 */
+        buf[0] = '1' + (code - 0x1E);
+        buf[1] = '\0';
+        return buf;
+    }
+    if (code == 0x27) {
+        return "0";
+    }
+    if (code < sizeof(named) / sizeof(named[0]) && named[code] != NULL) {
+        return named[code];
+    }
+    snprintf(buf, sizeof(buf), "0x%02X", code);
+    return buf;
+}
+
+static void hid_log_boot_keyboard(const uint8_t *data, int len)
+{
+    if (len < 3) {
+        return;
+    }
+
+    /* Byte 0 is the modifier bitmap, byte 1 is reserved, bytes 2..n are
+     * the currently-held keys (not events -- an empty array means all
+     * keys released). */
+    char line[128];
+    int n = 0;
+    const uint8_t mods = data[0];
+    static const char *mod_name[8] = {
+        "LCtrl", "LShift", "LAlt", "LGui", "RCtrl", "RShift", "RAlt", "RGui"
+    };
+    for (int i = 0; i < 8; i++) {
+        if (mods & (1 << i)) {
+            n += snprintf(line + n, sizeof(line) - n, "%s+", mod_name[i]);
+        }
+    }
+
+    int keys = 0;
+    for (int i = 2; i < len && n < (int)sizeof(line) - 1; i++) {
+        if (data[i] == 0x00) {
+            continue;
+        }
+        /* 0x01 in the array is a roll-over error, not a key. */
+        if (data[i] == 0x01) {
+            n += snprintf(line + n, sizeof(line) - n, "[rollover] ");
+            keys++;
+            continue;
+        }
+        n += snprintf(line + n, sizeof(line) - n, "%s ", hid_keycode_name(data[i]));
+        keys++;
+    }
+
+    if (keys == 0 && mods == 0) {
+        ESP_LOGI(TAG, "    key: (all released)");
+        return;
+    }
+    ESP_LOGI(TAG, "    key: %s", line);
+}
+
+/*
+ * Without a report descriptor we cannot know what the bits mean, but a
+ * headset inline remote is almost always a Consumer Control collection
+ * with one bit per button in the first byte. This is the mapping the
+ * C-Media 0D8C:000C remotes use; it is an inference from the usual
+ * Consumer page ordering (Volume Increment 0xE9, Volume Decrement 0xEA,
+ * Mute 0xE2), not something read off the device, so treat a wrong label
+ * as a table edit rather than a mystery. The raw hex is always logged
+ * next to the names for exactly that reason.
+ */
+static const char *hid_consumer_bit_name(int bit)
+{
+    static const char *names[8] = {
+        [0] = "Vol+",
+        [1] = "Vol-",
+        [2] = "Mute",
+        [3] = "MicMute",
+    };
+    return (bit < 8 && names[bit] != NULL) ? names[bit] : NULL;
+}
+
+static void hid_append_button_names(char *out, size_t out_size, uint8_t bits)
+{
+    int n = 0;
+    out[0] = '\0';
+    for (int i = 0; i < 8; i++) {
+        if (!(bits & (1 << i))) {
+            continue;
+        }
+        const char *name = hid_consumer_bit_name(i);
+        if (name != NULL) {
+            n += snprintf(out + n, out_size - n, "%s%s", n ? "+" : "", name);
+        } else {
+            n += snprintf(out + n, out_size - n, "%sbit%d", n ? "+" : "", i);
+        }
+        if (n >= (int)out_size - 1) {
+            break;
+        }
+    }
+}
+
+static void hid_log_raw(hid_poll_ctx_t *ctx, const uint8_t *data, int len)
+{
+    char hex[3 * HID_MAX_IN_REPORT + 1];
+    int n = 0;
+    for (int i = 0; i < len && i < HID_MAX_IN_REPORT; i++) {
+        n += snprintf(hex + n, sizeof(hex) - n, "%02X ", data[i]);
+    }
+    hex[n > 0 ? n - 1 : 0] = '\0';
+
+    /* Devices re-send the same report periodically while a latching
+     * button stays engaged. Nothing changed, so keep it out of the
+     * normal log rather than repeating a line the user already saw. */
+    if (ctx->have_prev && ctx->prev_len == len && memcmp(ctx->prev, data, len) == 0) {
+        ESP_LOGD(TAG, "    itf %u report: %s (repeat)", ctx->itf_num, hex);
+        return;
+    }
+
+    /* Only announce a button when byte 0 actually changed, so holding a
+     * key down does not spam one line per poll interval. */
+    const bool byte0_changed = !ctx->have_prev || ctx->prev_len != len || ctx->prev[0] != data[0];
+
+    if (byte0_changed) {
+        if (data[0] == 0x00) {
+            char released[64];
+            hid_append_button_names(released, sizeof(released),
+                                    ctx->have_prev ? ctx->prev[0] : 0);
+            if (released[0] != '\0') {
+                ESP_LOGI(TAG, "    itf %u: %s released   [%s]", ctx->itf_num, released, hex);
+                return;
+            }
+        } else {
+            char pressed[64];
+            hid_append_button_names(pressed, sizeof(pressed), data[0]);
+            ESP_LOGI(TAG, "    itf %u: %s pressed    [%s]", ctx->itf_num, pressed, hex);
+            return;
+        }
+    }
+
+    ESP_LOGI(TAG, "    itf %u report: %s", ctx->itf_num, hex);
+}
+
+static void hid_in_transfer_cb(usb_transfer_t *transfer)
+{
+    hid_poll_ctx_t *ctx = (hid_poll_ctx_t *)transfer->context;
+
+    if (transfer->status == USB_TRANSFER_STATUS_COMPLETED) {
+        const int len = transfer->actual_num_bytes;
+        if (len > 0) {
+            if (ctx->protocol == 1) {
+                hid_log_boot_keyboard(transfer->data_buffer, len);
+            } else {
+                hid_log_raw(ctx, transfer->data_buffer, len);
+            }
+            const int keep = (len > HID_MAX_IN_REPORT) ? HID_MAX_IN_REPORT : len;
+            memcpy(ctx->prev, transfer->data_buffer, keep);
+            ctx->prev_len = keep;
+            ctx->have_prev = true;
+        }
+    }
+
+    /*
+     * Do NOT resubmit from here. This callback runs on the client event
+     * task, and resubmitting inside it raced badly enough to fail with
+     * ESP_ERR_INVALID_STATE on the first resubmit while leaving the URB
+     * queued -- freeing the context at that point left later callbacks
+     * reading freed memory (which showed up as an impossible interface
+     * number in the log). Hand back to the polling task instead and let
+     * it own the submit/free lifecycle.
+     */
+    xSemaphoreGive(ctx->done);
+}
+
+/*
+ * Own the transfer lifecycle for one HID interface: submit, wait for the
+ * callback, log, repeat. Everything this task allocates it also frees,
+ * so there is exactly one owner and no lifetime ambiguity.
+ */
+static void hid_poll_task(void *arg)
+{
+    hid_poll_ctx_t *ctx = (hid_poll_ctx_t *)arg;
+    usb_transfer_t *transfer = ctx->transfer;
+
+    /*
+     * Exactly one URB is outstanding at a time: submit, wait for the
+     * completion callback, then submit again. Resubmitting on any other
+     * trigger queues a second URB for an endpoint that already has one,
+     * which is what produced ESP_ERR_INVALID_STATE and swallowed the
+     * release reports for the latching buttons.
+     *
+     * The first submit can report an error and still enqueue on this
+     * stack, so its return value is logged but not acted on -- the
+     * completion callback is the authority on whether a URB is live.
+     */
+    esp_err_t ret = usb_host_transfer_submit(transfer);
+    if (ret != ESP_OK) {
+        ESP_LOGD(TAG, "    itf %u initial submit returned %s, waiting for completion anyway",
+                 ctx->itf_num, esp_err_to_name(ret));
+    }
+
+    while (1) {
+        /*
+         * Wait indefinitely. A HID interface sits silent for as long as
+         * nobody touches a button, so a timeout here means nothing is
+         * wrong -- an earlier version treated silence as failure and
+         * shut itself down ten seconds after the last keypress.
+         */
+        if (xSemaphoreTake(ctx->done, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        if (transfer->status == USB_TRANSFER_STATUS_NO_DEVICE ||
+            transfer->status == USB_TRANSFER_STATUS_CANCELED) {
+            ESP_LOGI(TAG, "    itf %u polling stopped (device gone)", ctx->itf_num);
+            break;
+        }
+
+        if (transfer->status == USB_TRANSFER_STATUS_STALL) {
+            ESP_LOGW(TAG, "    itf %u endpoint stalled, polling stopped", ctx->itf_num);
+            break;
+        }
+
+        /* The previous URB has completed, so the endpoint is free. */
+        ret = usb_host_transfer_submit(transfer);
+        if (ret == ESP_ERR_NOT_FOUND || ret == ESP_ERR_INVALID_ARG) {
+            ESP_LOGI(TAG, "    itf %u polling stopped (%s)",
+                     ctx->itf_num, esp_err_to_name(ret));
+            /* Definitive rejection: nothing is in flight to wait for. */
+            usb_host_transfer_free(transfer);
+            usb_host_interface_release(s_client, ctx->dev, ctx->itf_num);
+            vSemaphoreDelete(ctx->done);
+            free(ctx);
+            vTaskDelete(NULL);
+            return;
+        }
+    }
+
+    /*
+     * Reached only when a completion reported the device is gone or the
+     * endpoint stalled, so no URB is outstanding and the free is safe.
+     */
+    usb_host_transfer_free(transfer);
+    usb_host_interface_release(s_client, ctx->dev, ctx->itf_num);
+    vSemaphoreDelete(ctx->done);
+    free(ctx);
+    vTaskDelete(NULL);
+}
+
+/*
+ * Claim the interface and start polling its interrupt IN endpoint.
+ * Returns ESP_OK only if polling actually started.
+ */
+static esp_err_t hid_start_raw_polling(usb_device_handle_t dev, const usb_intf_desc_t *intf,
+                                       const usb_config_desc_t *cfg)
+{
+    /* Find the first interrupt IN endpoint on this interface. */
+    const usb_ep_desc_t *ep = NULL;
+    int ep_offset = 0;
+    for (int i = 0; i < intf->bNumEndpoints; i++) {
+        int off = ep_offset;
+        const usb_ep_desc_t *candidate =
+            usb_parse_endpoint_descriptor_by_index(intf, i, cfg->wTotalLength, &off);
+        if (candidate == NULL) {
+            continue;
+        }
+        ep_offset = off;
+        if (USB_EP_DESC_GET_XFERTYPE(candidate) == USB_TRANSFER_TYPE_INTR &&
+            USB_EP_DESC_GET_EP_DIR(candidate)) {
+            ep = candidate;
+            break;
+        }
+    }
+    if (ep == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    esp_err_t ret = usb_host_interface_claim(s_client, dev, intf->bInterfaceNumber, 0);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    hid_poll_ctx_t *ctx = calloc(1, sizeof(hid_poll_ctx_t));
+    if (ctx == NULL) {
+        usb_host_interface_release(s_client, dev, intf->bInterfaceNumber);
+        return ESP_ERR_NO_MEM;
+    }
+    ctx->dev = dev;
+    ctx->itf_num = intf->bInterfaceNumber;
+    ctx->protocol = intf->bInterfaceProtocol;
+
+    ctx->done = xSemaphoreCreateBinary();
+    if (ctx->done == NULL) {
+        free(ctx);
+        usb_host_interface_release(s_client, dev, intf->bInterfaceNumber);
+        return ESP_ERR_NO_MEM;
+    }
+
+    const uint16_t mps = USB_EP_DESC_GET_MPS(ep);
+    usb_transfer_t *transfer = NULL;
+    ret = usb_host_transfer_alloc(mps, 0, &transfer);
+    if (ret != ESP_OK) {
+        vSemaphoreDelete(ctx->done);
+        free(ctx);
+        usb_host_interface_release(s_client, dev, intf->bInterfaceNumber);
+        return ret;
+    }
+
+    transfer->device_handle = dev;
+    transfer->bEndpointAddress = ep->bEndpointAddress;
+    transfer->num_bytes = mps;
+    transfer->callback = hid_in_transfer_cb;
+    transfer->context = ctx;
+    ctx->transfer = transfer;
+
+    if (xTaskCreate(hid_poll_task, "hid_poll", 3072, ctx, 4, NULL) != pdPASS) {
+        usb_host_transfer_free(transfer);
+        vSemaphoreDelete(ctx->done);
+        free(ctx);
+        usb_host_interface_release(s_client, dev, intf->bInterfaceNumber);
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "    itf %u: polling EP 0x%02X (%u byte reports, interval %u ms)%s",
+             intf->bInterfaceNumber, ep->bEndpointAddress, mps, ep->bInterval,
+             intf->bInterfaceProtocol == 1 ? ", boot keyboard layout" : "");
+    return ESP_OK;
+}
+
+static void report_hid_interface(usb_device_handle_t dev, const usb_intf_desc_t *intf,
+                                 const usb_config_desc_t *cfg)
 {
     uint8_t report[REPORT_DESC_MAX];
     size_t len = 0;
 
     if (hid_get_report_descriptor(dev, intf->bInterfaceNumber,
                                   report, sizeof(report), &len) != ESP_OK || len == 0) {
-        ESP_LOGW(TAG, "    HID report descriptor unavailable");
+        ESP_LOGW(TAG, "    HID report descriptor unavailable; polling raw reports instead");
+        const esp_err_t ret = hid_start_raw_polling(dev, intf, cfg);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "    could not poll interrupt endpoint: %s", esp_err_to_name(ret));
+        }
         return;
     }
 
@@ -354,7 +745,7 @@ static void report_device(usb_device_handle_t dev)
                  intf->bInterfaceProtocol, intf->bNumEndpoints);
 
         if (intf->bInterfaceClass == USB_CLASS_HID) {
-            report_hid_interface(dev, intf);
+            report_hid_interface(dev, intf, cfg);
         } else if (intf->bInterfaceClass == USB_CLASS_MASS_STORAGE) {
             ESP_LOGI(TAG, "    mass storage; the MSC driver will try to mount it");
         } else if (intf->bInterfaceClass == 0x01 /* Audio, no USB_CLASS_* constant for it */ &&
